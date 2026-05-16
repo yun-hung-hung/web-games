@@ -1,0 +1,1417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MapleQuest</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: 'Segoe UI', sans-serif; overflow: hidden; }
+#wrapper { position: relative; width: 800px; height: 500px; }
+canvas { display: block; border: 2px solid #333; }
+#hud { position: absolute; top: 8px; left: 8px; pointer-events: none; }
+.bar-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.bar-label { color: #fff; font-size: 11px; font-weight: bold; width: 20px; text-shadow: 1px 1px 2px #000; }
+.bar-bg { width: 160px; height: 14px; background: #222; border: 1px solid #555; border-radius: 3px; overflow: hidden; }
+#hp-fill { height: 100%; background: linear-gradient(90deg,#cc0000,#ff4444); transition: width 0.1s; border-radius: 3px; }
+#mp-fill { height: 100%; background: linear-gradient(90deg,#0044cc,#4488ff); transition: width 0.1s; border-radius: 3px; }
+.bar-text { color: #fff; font-size: 10px; text-shadow: 1px 1px 2px #000; min-width: 60px; }
+#gold-display { color: #ffd700; font-size: 12px; font-weight: bold; text-shadow: 1px 1px 2px #000; margin-top: 2px; }
+#equip-display { position: absolute; bottom: 8px; left: 8px; color: #fff; font-size: 11px; text-shadow: 1px 1px 2px #000; pointer-events: none; }
+#zone-display { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 13px; font-weight: bold; text-shadow: 1px 1px 3px #000; pointer-events: none; }
+#controls-hint { position: absolute; bottom: 8px; right: 8px; color: #aaa; font-size: 10px; text-align: right; text-shadow: 1px 1px 2px #000; pointer-events: none; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div id="wrapper">
+  <canvas id="c" width="800" height="500"></canvas>
+  <div id="hud">
+    <div class="bar-row"><span class="bar-label">HP</span><div class="bar-bg"><div id="hp-fill" style="width:100%"></div></div><span class="bar-text" id="hp-text">500/500</span></div>
+    <div class="bar-row"><span class="bar-label">MP</span><div class="bar-bg"><div id="mp-fill" style="width:100%"></div></div><span class="bar-text" id="mp-text">200/200</span></div>
+    <div id="gold-display">Gold: 0</div>
+  </div>
+  <div id="zone-display">Town</div>
+  <div id="equip-display">No weapon equipped</div>
+  <div id="controls-hint">Arrow/WASD: Move &nbsp; Up/W/Space: Jump<br>Z: Attack &nbsp; X: Skill (30MP) &nbsp; I: Inventory</div>
+</div>
+
+<script>
+// ── Canvas & context ──────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 800, H = 500;
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+const GRAVITY = 0.5;
+const WORLD_W = 6000;
+const GROUND_Y = 440;
+
+// ── Input ─────────────────────────────────────────────────────────────────────
+const keys = {};
+const keysJustPressed = {};
+document.addEventListener('keydown', e => {
+  if (!keys[e.code]) keysJustPressed[e.code] = true;
+  keys[e.code] = true;
+  if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ── Camera ────────────────────────────────────────────────────────────────────
+const cam = { x: 0, shake: 0, shakeX: 0, shakeY: 0 };
+
+function updateCamera() {
+  const target = player.x - W / 2 + player.w / 2;
+  cam.x += (target - cam.x) * 0.1;
+  cam.x = Math.max(0, Math.min(WORLD_W - W, cam.x));
+  if (cam.shake > 0) {
+    cam.shakeX = (Math.random() - 0.5) * cam.shake * 8;
+    cam.shakeY = (Math.random() - 0.5) * cam.shake * 8;
+    cam.shake--;
+  } else { cam.shakeX = 0; cam.shakeY = 0; }
+}
+
+// ── Platforms ─────────────────────────────────────────────────────────────────
+const platforms = [
+  // Ground
+  { x:0,    y:440, w:6000, h:60,  solid:true  },
+  // Town
+  { x:150,  y:370, w:140,  h:16,  solid:false },
+  { x:450,  y:320, w:120,  h:16,  solid:false },
+  { x:700,  y:360, w:160,  h:16,  solid:false },
+  { x:900,  y:290, w:130,  h:16,  solid:false },
+  // Forest
+  { x:1350, y:385, w:180,  h:16,  solid:false },
+  { x:1620, y:330, w:150,  h:16,  solid:false },
+  { x:1880, y:370, w:170,  h:16,  solid:false },
+  { x:2100, y:300, w:200,  h:16,  solid:false },
+  { x:2380, y:360, w:140,  h:16,  solid:false },
+  { x:2600, y:310, w:160,  h:16,  solid:false },
+  { x:2850, y:380, w:190,  h:16,  solid:false },
+  { x:3100, y:330, w:150,  h:16,  solid:false },
+  { x:3350, y:290, w:170,  h:16,  solid:false },
+  { x:3600, y:360, w:180,  h:16,  solid:false },
+  { x:3850, y:310, w:140,  h:16,  solid:false },
+  // Boss room floor raised
+  { x:4200, y:440, w:1800, h:60,  solid:true  },
+  { x:4400, y:350, w:200,  h:16,  solid:false },
+  { x:4800, y:330, w:200,  h:16,  solid:false },
+  { x:5200, y:350, w:200,  h:16,  solid:false },
+  // Boss room left wall
+  { x:4170, y:0,   w:30,   h:500, solid:true  },
+];
+
+function resolvePlatformCollision(e) {
+  // X axis
+  e.x += e.vx;
+  for (const p of platforms) {
+    if (!p.solid) continue;
+    if (rectsOverlap(e, p)) {
+      if (e.vx > 0) e.x = p.x - e.w;
+      else if (e.vx < 0) e.x = p.x + p.w;
+      e.vx = 0;
+    }
+  }
+  // Y axis
+  e.onGround = false;
+  e.y += e.vy;
+  for (const p of platforms) {
+    if (rectsOverlap(e, p)) {
+      if (p.solid) {
+        if (e.vy > 0) { e.y = p.y - e.h; e.vy = 0; e.onGround = true; }
+        else if (e.vy < 0) { e.y = p.y + p.h; e.vy = 0; }
+      } else {
+        // one-way: only land from above
+        if (e.vy > 0 && (e.y + e.h - e.vy) <= p.y + 4) {
+          e.y = p.y - e.h; e.vy = 0; e.onGround = true;
+        }
+      }
+    }
+  }
+  e.x = Math.max(0, Math.min(WORLD_W - e.w, e.x));
+}
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+// ── Scroll / weapon templates ─────────────────────────────────────────────────
+const SCROLL_TEMPLATES = {
+  scroll_10_atk:  { name:'10% ATK Scroll',  successRate:0.10, statBonus:{stat:'atk',amount:5}, isDark:false, isWhite:false },
+  scroll_30_atk:  { name:'30% ATK Scroll',  successRate:0.30, statBonus:{stat:'atk',amount:3}, isDark:false, isWhite:false },
+  scroll_60_atk:  { name:'60% ATK Scroll',  successRate:0.60, statBonus:{stat:'atk',amount:2}, isDark:false, isWhite:false },
+  scroll_100_atk: { name:'100% ATK Scroll', successRate:1.00, statBonus:{stat:'atk',amount:1}, isDark:false, isWhite:false },
+  scroll_60_def:  { name:'60% DEF Scroll',  successRate:0.60, statBonus:{stat:'def',amount:2}, isDark:false, isWhite:false },
+  scroll_60_hp:   { name:'60% HP Scroll',   successRate:0.60, statBonus:{stat:'hp', amount:50},isDark:false, isWhite:false },
+  scroll_dark:    { name:'Dark 30% Scroll', successRate:0.30, statBonus:{stat:'atk',amount:7}, isDark:true,  isWhite:false },
+  scroll_white:   { name:'White Scroll',    successRate:0,    statBonus:{stat:'atk',amount:0}, isDark:false, isWhite:true  },
+};
+
+const WEAPON_TEMPLATES = {
+  sword_basic:     { name:'Iron Sword',      baseAtk:20, totalSlots:7 },
+  sword_orc:       { name:'Orc Cleaver',     baseAtk:35, totalSlots:7 },
+  sword_legendary: { name:'Dark Blade',      baseAtk:60, totalSlots:7 },
+};
+
+function createWeapon(key) {
+  const t = WEAPON_TEMPLATES[key];
+  return { ...t, type:'weapon', key, usedSlots:0, broken:false, upgrades:[] };
+}
+function createScroll(key) {
+  return { ...SCROLL_TEMPLATES[key], type:'scroll', key };
+}
+
+// ── Player ────────────────────────────────────────────────────────────────────
+const player = {
+  x:200, y:380, w:28, h:40,
+  vx:0, vy:0, onGround:false, jumpsLeft:2, facingRight:true,
+  hp:500, maxHp:500, mp:200, maxMp:200,
+  baseAtk:30, baseDef:10, atk:30, def:10,
+  gold:0, equippedWeapon:null,
+  isAttacking:false, attackTimer:0, attackCooldown:0,
+  isSkilling:false, skillTimer:0,
+  invincibleTimer:0, hitFlashTimer:0,
+  hpRegenTimer:0, mpRegenTimer:0,
+  dead:false, respawnTimer:0,
+};
+
+function recalcPlayerStats() {
+  player.atk = player.baseAtk;
+  player.def = player.baseDef;
+  const oldMaxHp = player.maxHp;
+  player.maxHp = 500;
+  const w = player.equippedWeapon;
+  if (w && !w.broken) {
+    player.atk += w.baseAtk;
+    for (const u of w.upgrades) {
+      if (!u.success) continue;
+      if (u.stat === 'atk') player.atk += u.amount;
+      if (u.stat === 'def') player.def += u.amount;
+      if (u.stat === 'hp')  player.maxHp += u.amount;
+    }
+  }
+  player.hp = Math.min(player.hp, player.maxHp);
+}
+
+function updatePlayer() {
+  if (player.dead) {
+    player.respawnTimer--;
+    if (player.respawnTimer <= 0) respawn();
+    return;
+  }
+
+  // Movement
+  const spd = 3.5;
+  if (keys['ArrowLeft'] || keys['KeyA'])  { player.vx = -spd; player.facingRight = false; }
+  else if (keys['ArrowRight'] || keys['KeyD']) { player.vx = spd;  player.facingRight = true; }
+  else player.vx *= 0.75;
+
+  // Jump
+  if ((keysJustPressed['ArrowUp'] || keysJustPressed['KeyW'] || keysJustPressed['Space']) && player.jumpsLeft > 0) {
+    player.vy = -11;
+    player.jumpsLeft--;
+  }
+
+  // Gravity
+  player.vy += GRAVITY;
+  player.vy = Math.min(player.vy, 14);
+
+  resolvePlatformCollision(player);
+  if (player.onGround) player.jumpsLeft = 2;
+
+  // Attack
+  if (keysJustPressed['KeyZ'] && player.attackCooldown <= 0) {
+    player.isAttacking = true;
+    player.attackTimer = 18;
+    player.attackCooldown = 22;
+    doAttack(false);
+  }
+  // Skill
+  if (keysJustPressed['KeyX'] && player.mp >= 30 && player.attackCooldown <= 0) {
+    player.mp -= 30;
+    player.isSkilling = true;
+    player.skillTimer = 25;
+    player.attackCooldown = 30;
+    doAttack(true);
+  }
+
+  if (player.attackTimer > 0) { player.attackTimer--; if (player.attackTimer === 0) player.isAttacking = false; }
+  if (player.skillTimer  > 0) { player.skillTimer--;  if (player.skillTimer  === 0) player.isSkilling  = false; }
+  if (player.attackCooldown > 0) player.attackCooldown--;
+  if (player.invincibleTimer > 0) player.invincibleTimer--;
+  if (player.hitFlashTimer  > 0) player.hitFlashTimer--;
+
+  // Regen
+  player.hpRegenTimer++;
+  player.mpRegenTimer++;
+  if (player.hpRegenTimer >= 120) { player.hp = Math.min(player.maxHp, player.hp + 2); player.hpRegenTimer = 0; }
+  if (player.mpRegenTimer >= 20)  { player.mp = Math.min(player.maxMp, player.mp + 3); player.mpRegenTimer = 0; }
+}
+
+function doAttack(isSkill) {
+  const range = isSkill ? 80 : 48;
+  const mult  = isSkill ? 1.8 : 1.0;
+  const hx = player.facingRight ? player.x + player.w : player.x - range;
+  const hitbox = { x:hx, y:player.y + 4, w:range, h:player.h - 8 };
+  for (const m of monsters) {
+    if (m.state === 'dead') continue;
+    if (rectsOverlap(hitbox, m)) dealDamageToMonster(player, m, mult);
+  }
+  if (boss && boss.state !== 'dead' && rectsOverlap(hitbox, boss)) dealDamageToMonster(player, boss, mult);
+}
+
+function dealDamageToMonster(attacker, target, mult = 1) {
+  const raw = attacker === player ? player.atk : attacker.atk;
+  const variance = 0.85 + Math.random() * 0.30;
+  const isCrit = Math.random() < 0.10;
+  let dmg = Math.max(1, Math.floor((raw - target.def) * variance * mult));
+  if (isCrit) dmg = Math.floor(dmg * 1.5);
+  target.hp -= dmg;
+  spawnDmgNum(target.x + target.w / 2, target.y, dmg, isCrit ? '#ffd700' : '#fff');
+  const kbDir = player.x < target.x ? 1 : -1;
+  target.vx = kbDir * 4;
+  target.vy = -2;
+  if (target.hp <= 0) killMonster(target);
+}
+
+function dealDamageToPlayer(monster) {
+  if (player.invincibleTimer > 0 || player.dead) return;
+  const variance = 0.85 + Math.random() * 0.30;
+  let dmg = Math.max(1, Math.floor((monster.atk - player.def) * variance));
+  player.hp -= dmg;
+  player.invincibleTimer = 60;
+  player.hitFlashTimer = 10;
+  spawnDmgNum(player.x + player.w / 2, player.y, dmg, '#ff4444');
+  if (player.hp <= 0) { player.hp = 0; player.dead = true; player.respawnTimer = 180; }
+}
+
+function respawn() {
+  player.dead = false;
+  player.hp = player.maxHp;
+  player.mp = player.maxMp;
+  player.x = 200; player.y = 380;
+  player.vx = 0; player.vy = 0;
+  player.invincibleTimer = 120;
+}
+
+// ── Monster templates ─────────────────────────────────────────────────────────
+const MONSTER_TEMPLATES = {
+  slime: {
+    w:28, h:22, hp:80,  atk:8,  def:2,  spd:1.0, color:'#44cc44',
+    aggroRange:150, attackRange:34, attackCooldown:90, xpReward:15,
+    lootTable:[{t:'gold',w:65},{t:'scroll_60_atk',w:20},{t:'scroll_30_atk',w:10},{t:'scroll_10_atk',w:5}]
+  },
+  mushroom: {
+    w:32, h:36, hp:150, atk:14, def:5,  spd:1.4, color:'#cc4422',
+    aggroRange:200, attackRange:38, attackCooldown:75, xpReward:25,
+    lootTable:[{t:'gold',w:55},{t:'scroll_60_atk',w:15},{t:'scroll_60_def',w:15},{t:'sword_basic',w:15}]
+  },
+  orc: {
+    w:36, h:44, hp:280, atk:22, def:10, spd:1.8, color:'#336622',
+    aggroRange:220, attackRange:46, attackCooldown:60, xpReward:40,
+    lootTable:[{t:'gold',w:45},{t:'scroll_30_atk',w:15},{t:'scroll_dark',w:12},{t:'sword_orc',w:15},{t:'scroll_white',w:13}]
+  },
+};
+
+function spawnMonster(templateKey, worldX, patrolLeft, patrolRight) {
+  const t = MONSTER_TEMPLATES[templateKey];
+  return {
+    ...t, templateKey,
+    x:worldX, y: GROUND_Y - t.h,
+    vx:0, vy:0, onGround:false,
+    state:'patrol', facingRight:true,
+    patrolLeft, patrolRight,
+    hp: t.hp, maxHp: t.hp,
+    attackCooldown: t.attackCooldown,
+    deadAlpha:1, deadTimer:0,
+    lootTable: t.lootTable,
+  };
+}
+
+const monsters = [
+  // Forest slimes
+  spawnMonster('slime',    1300, 1250, 1450),
+  spawnMonster('slime',    1500, 1450, 1650),
+  spawnMonster('slime',    1700, 1620, 1850),
+  spawnMonster('mushroom', 1950, 1850, 2150),
+  spawnMonster('mushroom', 2200, 2100, 2350),
+  spawnMonster('slime',    2450, 2380, 2580),
+  spawnMonster('orc',      2700, 2600, 2900),
+  spawnMonster('mushroom', 2950, 2850, 3100),
+  spawnMonster('orc',      3200, 3100, 3400),
+  spawnMonster('slime',    3450, 3350, 3600),
+  spawnMonster('orc',      3700, 3600, 3900),
+  spawnMonster('mushroom', 3950, 3850, 4100),
+];
+
+function updateMonsters() {
+  for (const m of monsters) {
+    if (m.state === 'dead') {
+      m.deadTimer++;
+      m.deadAlpha = Math.max(0, 1 - m.deadTimer / 50);
+      continue;
+    }
+    m.vy += GRAVITY;
+    m.vy = Math.min(m.vy, 14);
+    const dist = Math.abs(player.x + player.w/2 - (m.x + m.w/2));
+
+    if (m.state === 'patrol') {
+      m.vx = m.facingRight ? m.spd : -m.spd;
+      if (m.x <= m.patrolLeft)  { m.facingRight = true; }
+      if (m.x + m.w >= m.patrolRight) { m.facingRight = false; }
+      if (dist < m.aggroRange && !player.dead) m.state = 'aggro';
+    } else if (m.state === 'aggro') {
+      if (dist > m.aggroRange * 1.6 || player.dead) { m.state = 'patrol'; }
+      else {
+        const dir = (player.x + player.w/2 > m.x + m.w/2) ? 1 : -1;
+        m.vx = dir * m.spd;
+        m.facingRight = dir === 1;
+        if (dist < m.attackRange) {
+          if (m.attackCooldown <= 0) {
+            dealDamageToPlayer(m);
+            m.attackCooldown = MONSTER_TEMPLATES[m.templateKey].attackCooldown;
+          }
+        }
+      }
+    }
+    if (m.attackCooldown > 0) m.attackCooldown--;
+    resolvePlatformCollision(m);
+  }
+}
+
+function killMonster(m) {
+  m.state = 'dead';
+  m.vx = 0; m.vy = 0;
+  spawnLoot(m);
+}
+
+// ── Boss ──────────────────────────────────────────────────────────────────────
+let boss = {
+  x:4800, y: GROUND_Y - 72,
+  w:56, h:72, vx:0, vy:0, onGround:false,
+  hp:3000, maxHp:3000, atk:55, def:18, spd:2.2,
+  color:'#220044', phase:1,
+  state:'idle', facingRight:true,
+  aggroRange:500, attackRange:66, attackCooldown:45,
+  chargeCooldown:0, chargeActive:false, chargeVx:0, chargeTimer:0,
+  slamCooldown:0, slamActive:false,
+  specialAlertTimer:0, specialAlertText:'',
+  deadAlpha:1, deadTimer:0,
+  lootTable:[{t:'gold_big',w:40},{t:'sword_legendary',w:35},{t:'scroll_dark',w:15},{t:'scroll_white',w:10}],
+};
+
+function updateBoss() {
+  if (!boss || boss.state === 'dead') {
+    if (boss && boss.state === 'dead') {
+      boss.deadTimer++;
+      boss.deadAlpha = Math.max(0, 1 - boss.deadTimer / 80);
+    }
+    return;
+  }
+
+  boss.vy += GRAVITY;
+  boss.vy = Math.min(boss.vy, 14);
+
+  const dist = Math.abs(player.x + player.w/2 - (boss.x + boss.w/2));
+
+  if (boss.state === 'idle') {
+    if (dist < boss.aggroRange && !player.dead) boss.state = 'aggro';
+  } else if (boss.state === 'aggro') {
+    if (!boss.chargeActive) {
+      const dir = (player.x > boss.x) ? 1 : -1;
+      boss.vx = dir * boss.spd;
+      boss.facingRight = dir === 1;
+    }
+
+    // Basic attack
+    if (dist < boss.attackRange && boss.attackCooldown <= 0) {
+      dealDamageToPlayer(boss);
+      boss.attackCooldown = 45;
+    }
+    if (boss.attackCooldown > 0) boss.attackCooldown--;
+
+    // Charge
+    if (boss.chargeCooldown <= 0 && !boss.chargeActive) {
+      boss.specialAlertText = 'CHARGE!';
+      boss.specialAlertTimer = 40;
+      boss.chargeCooldown = boss.phase === 2 ? 140 : 220;
+    }
+    if (boss.chargeCooldown > 0) boss.chargeCooldown--;
+
+    if (boss.specialAlertTimer > 0) {
+      boss.specialAlertTimer--;
+      if (boss.specialAlertTimer === 0) {
+        boss.chargeActive = true;
+        boss.chargeVx = boss.facingRight ? 13 : -13;
+        boss.chargeTimer = 70;
+      }
+    }
+
+    if (boss.chargeActive) {
+      boss.vx = boss.chargeVx;
+      boss.chargeTimer--;
+      if (rectsOverlap(player, boss) && player.invincibleTimer === 0) {
+        dealDamageToPlayer({ atk: boss.atk * 2, def: 0 });
+      }
+      if (boss.chargeTimer <= 0) { boss.chargeActive = false; boss.vx = 0; }
+    }
+
+    // Phase 2 slam
+    if (boss.phase === 2 && boss.slamCooldown <= 0 && !boss.chargeActive) {
+      boss.vy = -13;
+      boss.slamActive = true;
+      boss.slamCooldown = 350;
+      boss.specialAlertText = 'SLAM!';
+      boss.specialAlertTimer = 10;
+    }
+    if (boss.slamCooldown > 0) boss.slamCooldown--;
+
+    if (boss.slamActive && boss.onGround) {
+      // shockwave
+      const sw = { x: boss.x - 150, y: boss.y + boss.h - 20, w: boss.w + 300, h: 20 };
+      if (rectsOverlap(player, sw) && player.invincibleTimer === 0) {
+        dealDamageToPlayer({ atk: boss.atk * 1.5, def: 0 });
+      }
+      spawnParticlesBurst(boss.x + boss.w/2, boss.y + boss.h, '#9900ff', 18);
+      boss.slamActive = false;
+    }
+
+    // Phase 2 trigger
+    if (boss.phase === 1 && boss.hp <= boss.maxHp * 0.5) {
+      boss.phase = 2;
+      boss.color = '#550022';
+      boss.spd += 0.6;
+      spawnFloatText('PHASE 2!', boss.x + boss.w/2, boss.y - 20, '#ff2222', 90);
+    }
+  }
+
+  resolvePlatformCollision(boss);
+
+  if (boss.hp <= 0) {
+    boss.state = 'dead';
+    spawnBossLoot();
+    cam.shake = 30;
+    spawnParticlesBurst(boss.x + boss.w/2, boss.y + boss.h/2, '#9900ff', 40);
+  }
+}
+
+function spawnBossLoot() {
+  const gold = 300 + Math.floor(Math.random() * 200);
+  drops.push({ x: boss.x + 10, y: boss.y, type:'gold', goldAmount: gold, bobTimer: 0 });
+  drops.push({ x: boss.x + 30, y: boss.y, type:'item', item: createWeapon('sword_legendary'), bobTimer: 0 });
+  drops.push({ x: boss.x + 50, y: boss.y, type:'item', item: createScroll('scroll_white'), bobTimer: 0 });
+}
+
+// ── Loot ──────────────────────────────────────────────────────────────────────
+const drops = [];
+
+function spawnLoot(m) {
+  const roll = Math.random() * 100;
+  let cum = 0;
+  for (const e of m.lootTable) {
+    cum += e.w;
+    if (roll < cum) {
+      if (e.t === 'gold') {
+        const amt = 3 + Math.floor(Math.random() * 15);
+        drops.push({ x: m.x, y: m.y, type:'gold', goldAmount: amt, bobTimer: Math.random()*6 });
+      } else if (e.t === 'gold_big') {
+        const amt = 200 + Math.floor(Math.random() * 200);
+        drops.push({ x: m.x, y: m.y, type:'gold', goldAmount: amt, bobTimer: 0 });
+      } else if (WEAPON_TEMPLATES[e.t]) {
+        drops.push({ x: m.x, y: m.y, type:'item', item: createWeapon(e.t), bobTimer: Math.random()*6 });
+      } else if (SCROLL_TEMPLATES[e.t]) {
+        drops.push({ x: m.x, y: m.y, type:'item', item: createScroll(e.t), bobTimer: Math.random()*6 });
+      }
+      return;
+    }
+  }
+}
+
+function updateDrops() {
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i];
+    d.bobTimer += 0.06;
+    if (rectsOverlap(player, { x: d.x - 12, y: d.y - 12, w: 24, h: 24 }) && !player.dead) {
+      if (d.type === 'gold') {
+        player.gold += d.goldAmount;
+        spawnFloatText('+' + d.goldAmount + 'G', d.x, d.y, '#ffd700', 50);
+      } else {
+        if (inventory.items.length < 30) {
+          inventory.items.push(d.item);
+          spawnFloatText('Got: ' + d.item.name, d.x, d.y - 10, '#aaffaa', 70);
+        }
+      }
+      drops.splice(i, 1);
+    }
+  }
+}
+
+// ── Floating damage numbers & text ────────────────────────────────────────────
+const floaters = [];
+
+function spawnDmgNum(wx, wy, val, color) {
+  floaters.push({ wx, wy, val: String(val), color, life: 55, vy: -1.8, size: 14 });
+}
+function spawnFloatText(text, wx, wy, color, life = 60) {
+  floaters.push({ wx, wy, val: text, color, life, vy: -1.0, size: 12 });
+}
+
+function updateFloaters() {
+  for (let i = floaters.length - 1; i >= 0; i--) {
+    const f = floaters[i];
+    f.wy += f.vy;
+    f.life--;
+    if (f.life <= 0) floaters.splice(i, 1);
+  }
+}
+
+// ── Particles ─────────────────────────────────────────────────────────────────
+const particles = [];
+
+function spawnParticlesBurst(wx, wy, color, count) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 4;
+    particles.push({ wx, wy, vx: Math.cos(angle)*speed, vy: Math.sin(angle)*speed - 2,
+      color, life: 30 + Math.floor(Math.random()*30), size: 2 + Math.random()*3 });
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.wx += p.vx; p.wy += p.vy; p.vy += 0.15;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+// ── Inventory & scroll system ─────────────────────────────────────────────────
+const inventory = {
+  open: false,
+  items: [],
+  selectedWeaponIdx: -1,
+  selectedScrollIdx: -1,
+};
+
+// Give player starting items
+inventory.items.push(createWeapon('sword_basic'));
+inventory.items.push(createScroll('scroll_60_atk'));
+inventory.items.push(createScroll('scroll_30_atk'));
+inventory.items.push(createScroll('scroll_60_atk'));
+
+const scrollResult = { active:false, outcome:'', timer:0, text1:'', text2:'', color1:'#fff', color2:'#aaa' };
+
+function applyScroll(weaponIdx, scrollIdx) {
+  const weapon = inventory.items[weaponIdx];
+  const scroll = inventory.items[scrollIdx];
+  if (!weapon || weapon.type !== 'weapon') return;
+  if (!scroll || scroll.type !== 'scroll') return;
+  if (weapon.broken) { spawnFloatText('Weapon is broken!', 400, 200, '#ff4444', 80); return; }
+  if (weapon.usedSlots >= weapon.totalSlots) { spawnFloatText('No slots left!', 400, 200, '#ff4444', 80); return; }
+
+  if (scroll.isWhite) {
+    // White scroll: remove a failed slot (or just show message if none)
+    const failIdx = weapon.upgrades.findIndex(u => !u.success);
+    if (failIdx === -1) { spawnFloatText('No failed slots to restore!', 400, 200, '#aaaaff', 80); }
+    else {
+      weapon.upgrades.splice(failIdx, 1);
+      weapon.usedSlots--;
+      inventory.items.splice(scrollIdx, 1);
+      if (inventory.selectedScrollIdx >= inventory.items.length) inventory.selectedScrollIdx = -1;
+      triggerScrollResult('fail_protected', weapon.name, scroll.name);
+      recalcPlayerStats();
+    }
+    return;
+  }
+
+  const roll = Math.random();
+  inventory.items.splice(scrollIdx, 1);
+  if (inventory.selectedScrollIdx >= inventory.items.length) inventory.selectedScrollIdx = -1;
+
+  if (roll < scroll.successRate) {
+    weapon.upgrades.push({ stat: scroll.statBonus.stat, amount: scroll.statBonus.amount, success: true });
+    weapon.usedSlots++;
+    triggerScrollResult('success', weapon.name, scroll.name, scroll.statBonus);
+    recalcPlayerStats();
+  } else {
+    if (scroll.isDark) {
+      weapon.broken = true;
+      if (player.equippedWeapon === weapon) { player.equippedWeapon = null; recalcPlayerStats(); }
+      triggerScrollResult('boom', weapon.name, scroll.name);
+      cam.shake = 25;
+    } else {
+      weapon.upgrades.push({ stat: scroll.statBonus.stat, amount: 0, success: false });
+      weapon.usedSlots++;
+      triggerScrollResult('fail', weapon.name, scroll.name);
+    }
+  }
+}
+
+function triggerScrollResult(outcome, weaponName, scrollName, bonus) {
+  scrollResult.active = true;
+  scrollResult.outcome = outcome;
+  scrollResult.timer = 130;
+  if (outcome === 'success') {
+    scrollResult.text1 = 'SUCCESS!';
+    scrollResult.text2 = '+' + bonus.amount + ' ' + bonus.stat.toUpperCase() + ' added to ' + weaponName;
+    scrollResult.color1 = '#44ff88';
+    scrollResult.color2 = '#ffffff';
+  } else if (outcome === 'fail') {
+    scrollResult.text1 = 'FAILED...';
+    scrollResult.text2 = 'Slot consumed on ' + weaponName;
+    scrollResult.color1 = '#aaaaaa';
+    scrollResult.color2 = '#888888';
+  } else if (outcome === 'boom') {
+    scrollResult.text1 = 'BOOM!';
+    scrollResult.text2 = weaponName + ' has been DESTROYED!';
+    scrollResult.color1 = '#ff2222';
+    scrollResult.color2 = '#ff8888';
+    spawnParticlesBurst(400, 250, '#ff4400', 30);
+  } else if (outcome === 'fail_protected') {
+    scrollResult.text1 = 'Slot Restored!';
+    scrollResult.text2 = 'White Scroll used on ' + weaponName;
+    scrollResult.color1 = '#88aaff';
+    scrollResult.color2 = '#aaccff';
+  }
+}
+
+function updateScrollResult() {
+  if (scrollResult.active) {
+    scrollResult.timer--;
+    if (scrollResult.timer <= 0) scrollResult.active = false;
+  }
+}
+
+// ── Zone ──────────────────────────────────────────────────────────────────────
+function getZone(x) {
+  if (x < 1200) return 'Town (Safe Zone)';
+  if (x < 4200) return 'Forest';
+  return 'Boss Room';
+}
+
+// ── Background data ───────────────────────────────────────────────────────────
+const clouds = [];
+for (let i = 0; i < 20; i++) clouds.push({ x: i * 400 + Math.random()*200, y: 40 + Math.random()*80, w: 80 + Math.random()*60, h: 30 + Math.random()*20 });
+const mountains = [];
+for (let i = 0; i < 30; i++) mountains.push({ x: i * 250 + Math.random()*100, h: 80 + Math.random()*100 });
+
+// ── Render ────────────────────────────────────────────────────────────────────
+function render() {
+  ctx.save();
+  ctx.translate(cam.shakeX, cam.shakeY);
+
+  // Sky
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#1a2a4a');
+  sky.addColorStop(1, '#2a4a6a');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Parallax mountains
+  ctx.fillStyle = '#1e3a52';
+  for (const m of mountains) {
+    const sx = (m.x - cam.x * 0.15) % (WORLD_W * 0.15 + 300);
+    ctx.beginPath();
+    ctx.moveTo(sx, H - 60);
+    ctx.lineTo(sx + 80, H - 60 - m.h);
+    ctx.lineTo(sx + 160, H - 60);
+    ctx.fill();
+  }
+
+  // Parallax clouds
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  for (const cl of clouds) {
+    const sx = ((cl.x - cam.x * 0.3) % (WORLD_W * 0.3 + W) + (WORLD_W * 0.3 + W)) % (WORLD_W * 0.3 + W);
+    ctx.beginPath();
+    ctx.ellipse(sx, cl.y, cl.w/2, cl.h/2, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // World transform
+  ctx.save();
+  ctx.translate(-cam.x, 0);
+
+  // Zone backgrounds
+  ctx.fillStyle = 'rgba(0,80,0,0.15)';
+  ctx.fillRect(1200, 0, 3000, H);
+  ctx.fillStyle = 'rgba(80,0,80,0.2)';
+  ctx.fillRect(4200, 0, 1800, H);
+  // Boss room wall
+  ctx.fillStyle = '#0a0010';
+  ctx.fillRect(4170, 0, 30, H);
+
+  // Platforms
+  for (const p of platforms) {
+    if (p.y === 440 && p.w === 6000) {
+      // Ground — zone-colored
+      ctx.fillStyle = '#2a1a0a';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      // Grass top
+      const gx = Math.max(0, cam.x - 10);
+      const gw = W + 20;
+      ctx.fillStyle = '#336633';
+      ctx.fillRect(Math.max(p.x, gx), p.y, Math.min(1200, gw), 8);
+      ctx.fillStyle = '#556633';
+      ctx.fillRect(Math.max(1200, gx), p.y, Math.min(3000, gw - Math.max(0, 1200 - gx)), 8);
+      ctx.fillStyle = '#330033';
+      ctx.fillRect(Math.max(4200, gx), p.y, gw, 8);
+    } else if (p.solid) {
+      ctx.fillStyle = '#3a2a1a';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+    } else {
+      ctx.fillStyle = '#6a4a2a';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.fillStyle = '#8a6a3a';
+      ctx.fillRect(p.x, p.y, p.w, 4);
+    }
+  }
+
+  // Drops
+  for (const d of drops) {
+    const dy = d.y + Math.sin(d.bobTimer) * 4;
+    if (d.type === 'gold') {
+      ctx.fillStyle = '#ffd700';
+      ctx.beginPath();
+      ctx.arc(d.x + 8, dy + 8, 7, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#ffaa00';
+      ctx.font = 'bold 8px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('G', d.x + 8, dy + 11);
+    } else {
+      const col = d.item.type === 'weapon' ? '#88ccff' : '#ffcc44';
+      ctx.fillStyle = col;
+      ctx.fillRect(d.x, dy, 18, 12);
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(d.x, dy, 18, 12);
+    }
+  }
+
+  // Monsters
+  for (const m of monsters) {
+    if (m.state === 'dead' && m.deadAlpha <= 0) continue;
+    ctx.globalAlpha = m.deadAlpha;
+    drawMonster(m);
+    ctx.globalAlpha = 1;
+  }
+
+  // Boss
+  if (boss) {
+    ctx.globalAlpha = boss.deadAlpha;
+    drawBoss();
+    ctx.globalAlpha = 1;
+  }
+
+  // Player
+  drawPlayer();
+
+  // Particles
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / 60);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.wx, p.wy, p.size, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  // Floaters
+  ctx.textAlign = 'center';
+  for (const f of floaters) {
+    ctx.globalAlpha = Math.min(1, f.life / 20);
+    ctx.font = 'bold ' + f.size + 'px sans-serif';
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.val, f.wx, f.wy);
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.restore(); // end world transform
+
+  // Boss HP bar (screen space, shown in boss room)
+  if (boss && boss.state !== 'dead' && player.x > 4000) {
+    const bw = W - 60;
+    ctx.fillStyle = '#111';
+    ctx.fillRect(30, 16, bw, 18);
+    ctx.fillStyle = '#9900cc';
+    ctx.fillRect(30, 16, bw * (boss.hp / boss.maxHp), 18);
+    ctx.strokeStyle = '#cc44ff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(30, 16, bw, 18);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Dark Knight  ' + boss.hp + ' / ' + boss.maxHp, W/2, 29);
+    if (boss.specialAlertTimer > 0) {
+      ctx.fillStyle = '#ff2222';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText(boss.specialAlertText, W/2, 65);
+    }
+  }
+
+  // Inventory panel
+  if (inventory.open) drawInventory();
+
+  // Scroll result overlay
+  if (scrollResult.active) drawScrollResult();
+
+  // Game over
+  if (player.dead) {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ff4444';
+    ctx.font = 'bold 48px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('YOU DIED', W/2, H/2 - 20);
+    ctx.fillStyle = '#aaa';
+    ctx.font = '18px sans-serif';
+    ctx.fillText('Respawning...', W/2, H/2 + 20);
+  }
+
+  ctx.restore(); // end shake
+}
+
+function drawPlayer() {
+  const px = player.x, py = player.y;
+  const flash = player.hitFlashTimer > 0 && Math.floor(player.hitFlashTimer / 3) % 2 === 0;
+  if (player.invincibleTimer > 0 && Math.floor(player.invincibleTimer / 6) % 2 === 0) ctx.globalAlpha = 0.5;
+
+  ctx.save();
+  if (!player.facingRight) {
+    ctx.translate(px + player.w, py);
+    ctx.scale(-1, 1);
+    ctx.translate(-px, -py);
+  }
+
+  // Legs
+  ctx.fillStyle = flash ? '#ff4444' : '#3355aa';
+  ctx.fillRect(px + 4,  py + 30, 9, 10);
+  ctx.fillRect(px + 15, py + 30, 9, 10);
+
+  // Body
+  ctx.fillStyle = flash ? '#ff6666' : '#4466cc';
+  ctx.fillRect(px + 3, py + 16, 22, 16);
+
+  // Head
+  ctx.fillStyle = flash ? '#ffaaaa' : '#ffcc99';
+  ctx.beginPath();
+  ctx.roundRect(px + 5, py, 18, 17, 4);
+  ctx.fill();
+
+  // Eyes
+  ctx.fillStyle = '#222';
+  ctx.fillRect(px + 9,  py + 5, 3, 3);
+  ctx.fillRect(px + 16, py + 5, 3, 3);
+
+  // Hat
+  ctx.fillStyle = '#cc2233';
+  ctx.fillRect(px + 5, py - 6, 18, 7);
+  ctx.fillRect(px + 8, py - 12, 12, 7);
+
+  // Sword
+  if (player.equippedWeapon && !player.equippedWeapon.broken) {
+    ctx.fillStyle = '#aaaacc';
+    ctx.save();
+    if (player.isAttacking) {
+      ctx.translate(px + player.w + 2, py + 18);
+      ctx.rotate(-0.4 + (1 - player.attackTimer / 18) * 1.2);
+    } else if (player.isSkilling) {
+      ctx.translate(px + player.w - 2, py + 14);
+      ctx.rotate(-0.8);
+    } else {
+      ctx.translate(px + player.w, py + 22);
+      ctx.rotate(0.3);
+    }
+    ctx.fillRect(-2, -18, 5, 24);
+    ctx.fillStyle = '#886644';
+    ctx.fillRect(-5, -2, 11, 5);
+    ctx.restore();
+  }
+
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+function drawMonster(m) {
+  const t = m.templateKey;
+  if (t === 'slime') {
+    ctx.fillStyle = m.state === 'aggro' ? '#66ff66' : m.color;
+    ctx.beginPath();
+    ctx.ellipse(m.x + m.w/2, m.y + m.h/2 + 4, m.w/2, m.h/2 - 2, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    const ex = m.facingRight ? m.x + 8 : m.x + m.w - 12;
+    ctx.fillRect(ex, m.y + 7, 5, 5);
+    ctx.fillRect(ex + 8, m.y + 7, 5, 5);
+    ctx.fillStyle = '#222';
+    ctx.fillRect(ex + 1, m.y + 8, 3, 3);
+    ctx.fillRect(ex + 9, m.y + 8, 3, 3);
+  } else if (t === 'mushroom') {
+    // Stem
+    ctx.fillStyle = '#ddbbaa';
+    ctx.fillRect(m.x + 8, m.y + 18, 16, 18);
+    // Cap
+    ctx.fillStyle = m.color;
+    ctx.beginPath();
+    ctx.ellipse(m.x + m.w/2, m.y + 16, m.w/2 + 2, 18, 0, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = '#ffcc88';
+    ctx.beginPath();
+    ctx.ellipse(m.x + m.w/2, m.y + 15, m.w/2 - 4, 10, 0, Math.PI, 0);
+    ctx.fill();
+    // Eyes
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(m.x + 8,  m.y + 20, 6, 6);
+    ctx.fillRect(m.x + 18, m.y + 20, 6, 6);
+    ctx.fillStyle = '#222';
+    ctx.fillRect(m.x + 10, m.y + 22, 3, 3);
+    ctx.fillRect(m.x + 20, m.y + 22, 3, 3);
+  } else if (t === 'orc') {
+    ctx.fillStyle = m.color;
+    ctx.fillRect(m.x + 2, m.y + 10, 32, 34);
+    // Head
+    ctx.fillStyle = '#448833';
+    ctx.beginPath();
+    ctx.roundRect(m.x + 4, m.y, 28, 22, 5);
+    ctx.fill();
+    // Tusks
+    ctx.fillStyle = '#ffffaa';
+    ctx.fillRect(m.x + 7,  m.y + 17, 5, 8);
+    ctx.fillRect(m.x + 24, m.y + 17, 5, 8);
+    // Eyes
+    ctx.fillStyle = '#ff2200';
+    ctx.fillRect(m.x + 9,  m.y + 7, 5, 5);
+    ctx.fillRect(m.x + 22, m.y + 7, 5, 5);
+    // Club
+    ctx.fillStyle = '#6b4226';
+    const ox = m.facingRight ? m.x + m.w : m.x - 10;
+    ctx.fillRect(ox, m.y + 12, 8, 22);
+    ctx.fillStyle = '#8b5a2b';
+    ctx.beginPath();
+    ctx.arc(ox + 4, m.y + 10, 10, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // HP bar above head
+  if (m.state === 'aggro' || m.state === 'attacking') {
+    ctx.fillStyle = '#400';
+    ctx.fillRect(m.x, m.y - 8, m.w, 5);
+    ctx.fillStyle = '#f44';
+    ctx.fillRect(m.x, m.y - 8, m.w * (m.hp / m.maxHp), 5);
+  }
+}
+
+function drawBoss() {
+  if (!boss) return;
+  const b = boss;
+  const col = b.color;
+  // Cape
+  ctx.fillStyle = '#440033';
+  ctx.fillRect(b.x - 4, b.y + 20, b.w + 8, b.h - 20);
+  // Body
+  ctx.fillStyle = col;
+  ctx.fillRect(b.x + 6, b.y + 18, b.w - 12, b.h - 26);
+  // Head
+  ctx.fillStyle = '#1a0033';
+  ctx.beginPath();
+  ctx.roundRect(b.x + 8, b.y, b.w - 16, 28, 6);
+  ctx.fill();
+  // Helmet
+  ctx.fillStyle = '#330055';
+  ctx.fillRect(b.x + 4, b.y - 10, b.w - 8, 14);
+  ctx.fillRect(b.x + 10, b.y - 18, b.w - 20, 10);
+  // Eyes (glowing)
+  ctx.fillStyle = b.phase === 2 ? '#ff0000' : '#cc00ff';
+  ctx.beginPath();
+  ctx.arc(b.x + 16, b.y + 10, 5, 0, Math.PI*2);
+  ctx.arc(b.x + b.w - 16, b.y + 10, 5, 0, Math.PI*2);
+  ctx.fill();
+  // Sword
+  ctx.fillStyle = '#6600aa';
+  const dir = b.facingRight ? 1 : -1;
+  ctx.fillRect(b.x + (b.facingRight ? b.w : -14), b.y + 20, 14, 40);
+  ctx.fillStyle = '#cc66ff';
+  ctx.fillRect(b.x + (b.facingRight ? b.w - 2 : -8), b.y + 28, 10, 6);
+  // HP bar above boss head
+  const bw2 = b.w + 20;
+  ctx.fillStyle = '#200020';
+  ctx.fillRect(b.x - 10, b.y - 18, bw2, 8);
+  ctx.fillStyle = b.phase === 2 ? '#ff0066' : '#9900cc';
+  ctx.fillRect(b.x - 10, b.y - 18, bw2 * (b.hp / b.maxHp), 8);
+}
+
+// ── Inventory panel (drawn on canvas) ────────────────────────────────────────
+const INV_X = 50, INV_Y = 30, INV_W = 700, INV_H = 440;
+let invMouseX = 0, invMouseY = 0;
+
+canvas.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  invMouseX = e.clientX - r.left;
+  invMouseY = e.clientY - r.top;
+});
+canvas.addEventListener('click', e => {
+  if (!inventory.open) return;
+  const r = canvas.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  handleInvClick(mx, my);
+});
+
+function handleInvClick(mx, my) {
+  // Close button
+  if (mx >= INV_X + INV_W - 24 && mx <= INV_X + INV_W - 4 && my >= INV_Y + 4 && my <= INV_Y + 24) {
+    inventory.open = false; return;
+  }
+  // Equip button
+  if (inventory.selectedWeaponIdx >= 0) {
+    if (mx >= INV_X + 10 && mx <= INV_X + 110 && my >= INV_Y + INV_H - 44 && my <= INV_Y + INV_H - 20) {
+      const w = inventory.items[inventory.selectedWeaponIdx];
+      if (w && w.type === 'weapon' && !w.broken) {
+        player.equippedWeapon = w;
+        recalcPlayerStats();
+        spawnFloatText('Equipped: ' + w.name, 400, 220, '#aaffaa', 60);
+      }
+    }
+    // Apply scroll button
+    if (inventory.selectedScrollIdx >= 0) {
+      if (mx >= INV_X + 120 && mx <= INV_X + 260 && my >= INV_Y + INV_H - 44 && my <= INV_Y + INV_H - 20) {
+        applyScroll(inventory.selectedWeaponIdx, inventory.selectedScrollIdx);
+        inventory.selectedScrollIdx = -1;
+      }
+    }
+  }
+
+  // Item grid clicks
+  const cols = 8;
+  const startX = INV_X + 10, startY = INV_Y + 40;
+  const cellSize = 52;
+  for (let i = 0; i < inventory.items.length; i++) {
+    const col = i % cols, row = Math.floor(i / cols);
+    const cx = startX + col * cellSize, cy = startY + row * cellSize;
+    if (mx >= cx && mx <= cx + 46 && my >= cy && my <= cy + 46) {
+      const item = inventory.items[i];
+      if (item.type === 'weapon') {
+        inventory.selectedWeaponIdx = i;
+        inventory.selectedScrollIdx = -1;
+      } else {
+        inventory.selectedScrollIdx = i;
+      }
+      return;
+    }
+  }
+}
+
+function drawInventory() {
+  // Backdrop
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(INV_X, INV_Y, INV_W, INV_H);
+  ctx.strokeStyle = '#9900cc';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(INV_X, INV_Y, INV_W, INV_H);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Inventory  (I to close)', INV_X + 12, INV_Y + 22);
+
+  // Close btn
+  ctx.fillStyle = '#cc2222';
+  ctx.fillRect(INV_X + INV_W - 24, INV_Y + 4, 20, 20);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('X', INV_X + INV_W - 14, INV_Y + 18);
+
+  // Items grid (left half ~360px)
+  const cols = 7, cellSize = 52;
+  const startX = INV_X + 10, startY = INV_Y + 40;
+
+  for (let i = 0; i < Math.min(inventory.items.length, 28); i++) {
+    const col = i % cols, row = Math.floor(i / cols);
+    const cx = startX + col * cellSize, cy = startY + row * cellSize;
+    const item = inventory.items[i];
+    const isSelW = inventory.selectedWeaponIdx === i;
+    const isSelS = inventory.selectedScrollIdx === i;
+
+    ctx.fillStyle = isSelW ? '#2a004a' : isSelS ? '#2a3300' : '#1a1a2a';
+    ctx.fillRect(cx, cy, 46, 46);
+    ctx.strokeStyle = isSelW ? '#cc44ff' : isSelS ? '#aaff00' : '#444';
+    ctx.lineWidth = isSelW || isSelS ? 2 : 1;
+    ctx.strokeRect(cx, cy, 46, 46);
+
+    // Icon
+    if (item.type === 'weapon') {
+      ctx.fillStyle = item.broken ? '#553333' : '#88aaff';
+      ctx.fillRect(cx + 10, cy + 6, 8, 34);
+      ctx.fillRect(cx + 6, cy + 22, 16, 6);
+      ctx.fillStyle = item.broken ? '#ff4444' : '#ccddff';
+      ctx.fillRect(cx + 10, cy + 4, 8, 6);
+      if (item.broken) {
+        ctx.strokeStyle = '#ff2222';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cx + 4, cy + 4);
+        ctx.lineTo(cx + 42, cy + 42);
+        ctx.moveTo(cx + 42, cy + 4);
+        ctx.lineTo(cx + 4, cy + 42);
+        ctx.stroke();
+      }
+    } else {
+      // Scroll icon
+      ctx.fillStyle = '#eecc55';
+      ctx.beginPath();
+      ctx.roundRect(cx + 8, cy + 8, 30, 30, 4);
+      ctx.fill();
+      ctx.fillStyle = '#221100';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      const rate = item.isWhite ? 'W' : item.isDark ? 'DK' : Math.round(item.successRate*100)+'%';
+      ctx.fillText(rate, cx + 23, cy + 26);
+    }
+
+    // Item name (tiny)
+    ctx.fillStyle = '#aaa';
+    ctx.font = '8px sans-serif';
+    ctx.textAlign = 'center';
+    const shortName = item.name.replace(/ Scroll/,'').replace(/ Sword/,'').replace(/ ATK/,'atk').replace(/ DEF/,'def').replace(/ HP/,'hp');
+    ctx.fillText(shortName.substring(0,10), cx + 23, cy + 58);
+  }
+
+  // Detail panel (right side)
+  const detX = INV_X + cols * cellSize + 20, detY = INV_Y + 40, detW = INV_W - cols*cellSize - 30, detH = INV_H - 80;
+  ctx.fillStyle = '#111122';
+  ctx.fillRect(detX, detY, detW, detH);
+  ctx.strokeStyle = '#333355';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(detX, detY, detW, detH);
+
+  let selItem = null;
+  if (inventory.selectedWeaponIdx >= 0) selItem = inventory.items[inventory.selectedWeaponIdx];
+  else if (inventory.selectedScrollIdx >= 0) selItem = inventory.items[inventory.selectedScrollIdx];
+
+  if (selItem) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = selItem.broken ? '#ff4444' : '#fff';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(selItem.name + (selItem.broken ? ' [BROKEN]' : ''), detX + 8, detY + 22);
+
+    if (selItem.type === 'weapon') {
+      ctx.fillStyle = '#aaa';
+      ctx.font = '11px sans-serif';
+      ctx.fillText('Base ATK: ' + selItem.baseAtk, detX + 8, detY + 40);
+
+      // Compute total bonuses
+      let bonusAtk = 0, bonusDef = 0, bonusHp = 0;
+      for (const u of selItem.upgrades) {
+        if (!u.success) continue;
+        if (u.stat === 'atk') bonusAtk += u.amount;
+        if (u.stat === 'def') bonusDef += u.amount;
+        if (u.stat === 'hp')  bonusHp  += u.amount;
+      }
+      if (bonusAtk) { ctx.fillStyle = '#88ff88'; ctx.fillText('+' + bonusAtk + ' ATK (scrolls)', detX + 8, detY + 55); }
+      if (bonusDef) { ctx.fillStyle = '#88ccff'; ctx.fillText('+' + bonusDef + ' DEF (scrolls)', detX + 8, detY + 70); }
+      if (bonusHp)  { ctx.fillStyle = '#ff8888'; ctx.fillText('+' + bonusHp  + ' MaxHP (scrolls)', detX + 8, detY + 85); }
+
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.fillText('Total ATK: ' + (selItem.baseAtk + bonusAtk), detX + 8, detY + 105);
+
+      // Slots
+      ctx.fillStyle = '#ccc';
+      ctx.font = '11px sans-serif';
+      ctx.fillText('Upgrade Slots:', detX + 8, detY + 125);
+      const slotSize = 16, slotGap = 3;
+      for (let s = 0; s < selItem.totalSlots; s++) {
+        const sx = detX + 8 + s * (slotSize + slotGap);
+        const sy = detY + 130;
+        if (selItem.broken) {
+          ctx.fillStyle = '#551111';
+        } else if (s < selItem.usedSlots) {
+          const u = selItem.upgrades[s];
+          ctx.fillStyle = u && u.success ? '#ffd700' : '#444';
+        } else {
+          ctx.fillStyle = '#222244';
+        }
+        ctx.fillRect(sx, sy, slotSize, slotSize);
+        ctx.strokeStyle = selItem.broken ? '#ff2222' : '#666';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx, sy, slotSize, slotSize);
+        if (s < selItem.usedSlots) {
+          const u = selItem.upgrades[s];
+          ctx.fillStyle = u && u.success ? '#000' : '#888';
+          ctx.font = '8px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(u && u.success ? '+' + u.amount : 'F', sx + slotSize/2, sy + slotSize - 4);
+        }
+      }
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#888';
+      ctx.font = '10px sans-serif';
+      ctx.fillText(selItem.usedSlots + '/' + selItem.totalSlots + ' slots used', detX + 8, detY + 162);
+
+      const equipped = player.equippedWeapon === selItem;
+      ctx.fillStyle = equipped ? '#88ff88' : '#aaa';
+      ctx.fillText(equipped ? '[ Currently Equipped ]' : '', detX + 8, detY + 178);
+
+    } else {
+      // Scroll detail
+      ctx.fillStyle = '#ccc';
+      ctx.font = '11px sans-serif';
+      if (selItem.isWhite) {
+        ctx.fillText('Restores 1 failed slot', detX + 8, detY + 45);
+        ctx.fillText('on a weapon.', detX + 8, detY + 60);
+        ctx.fillStyle = '#88aaff';
+        ctx.fillText('Cannot break weapons.', detX + 8, detY + 80);
+      } else {
+        const pct = Math.round(selItem.successRate * 100) + '%';
+        ctx.fillText('Success Rate: ' + pct, detX + 8, detY + 45);
+        ctx.fillText('Bonus: +' + selItem.statBonus.amount + ' ' + selItem.statBonus.stat.toUpperCase(), detX + 8, detY + 60);
+        if (selItem.isDark) {
+          ctx.fillStyle = '#ff4444';
+          ctx.fillText('WARNING: Dark Scroll!', detX + 8, detY + 78);
+          ctx.fillText('On fail: weapon BREAKS', detX + 8, detY + 93);
+        } else {
+          ctx.fillStyle = '#aaa';
+          ctx.fillText('On fail: slot consumed', detX + 8, detY + 78);
+        }
+      }
+    }
+  } else {
+    ctx.fillStyle = '#555';
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Click an item', detX + detW/2, detY + detH/2 - 8);
+    ctx.fillText('to see details', detX + detW/2, detY + detH/2 + 8);
+  }
+
+  // Buttons
+  if (inventory.selectedWeaponIdx >= 0) {
+    const w = inventory.items[inventory.selectedWeaponIdx];
+    if (w && w.type === 'weapon' && !w.broken) {
+      ctx.fillStyle = '#224422';
+      ctx.fillRect(INV_X + 10, INV_Y + INV_H - 48, 100, 26);
+      ctx.strokeStyle = '#44aa44';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(INV_X + 10, INV_Y + INV_H - 48, 100, 26);
+      ctx.fillStyle = '#88ff88';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Equip Weapon', INV_X + 60, INV_Y + INV_H - 30);
+    }
+    if (inventory.selectedScrollIdx >= 0) {
+      ctx.fillStyle = '#332200';
+      ctx.fillRect(INV_X + 120, INV_Y + INV_H - 48, 140, 26);
+      ctx.strokeStyle = '#aa8800';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(INV_X + 120, INV_Y + INV_H - 48, 140, 26);
+      ctx.fillStyle = '#ffcc44';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Apply Scroll to Weapon', INV_X + 190, INV_Y + INV_H - 30);
+    }
+  }
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#555';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('Select weapon, then scroll, then click Apply Scroll', INV_X + 10, INV_Y + INV_H - 8);
+}
+
+function drawScrollResult() {
+  const sr = scrollResult;
+  const progress = sr.timer / 130;
+  const alpha = progress < 0.15 ? progress / 0.15 : progress > 0.85 ? (progress - 0.85) / 0.15 : 1;
+
+  ctx.globalAlpha = Math.min(1, alpha);
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(0, 0, W, H);
+
+  const bw = 420, bh = 180;
+  const bx = W/2 - bw/2, by = H/2 - bh/2;
+
+  // Border color by outcome
+  const borderCol = sr.outcome === 'success' ? '#44ff88' : sr.outcome === 'boom' ? '#ff2222' : sr.outcome === 'fail_protected' ? '#88aaff' : '#666';
+  ctx.fillStyle = '#0a0a14';
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = borderCol;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(bx, by, bw, bh);
+
+  // Glow
+  ctx.shadowColor = borderCol;
+  ctx.shadowBlur = 20;
+  ctx.strokeRect(bx, by, bw, bh);
+  ctx.shadowBlur = 0;
+
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillStyle = sr.color1;
+  ctx.fillText(sr.text1, W/2, by + 70);
+  ctx.font = '15px sans-serif';
+  ctx.fillStyle = sr.color2;
+  ctx.fillText(sr.text2, W/2, by + 105);
+  ctx.fillStyle = '#555';
+  ctx.font = '11px sans-serif';
+  ctx.fillText('Click or press any key to continue', W/2, by + 140);
+
+  ctx.globalAlpha = 1;
+}
+
+// Dismiss scroll result on key/click
+document.addEventListener('keydown', () => { if (scrollResult.active) scrollResult.active = false; });
+canvas.addEventListener('click', () => { if (scrollResult.active && !inventory.open) scrollResult.active = false; });
+
+// ── HUD DOM updates ───────────────────────────────────────────────────────────
+const hpFill = document.getElementById('hp-fill');
+const mpFill = document.getElementById('mp-fill');
+const hpText = document.getElementById('hp-text');
+const mpText = document.getElementById('mp-text');
+const goldDisplay = document.getElementById('gold-display');
+const zoneDisplay = document.getElementById('zone-display');
+const equipDisplay = document.getElementById('equip-display');
+
+function updateHUD() {
+  hpFill.style.width = (player.hp / player.maxHp * 100) + '%';
+  mpFill.style.width = (player.mp / player.maxMp * 100) + '%';
+  hpText.textContent = player.hp + '/' + player.maxHp;
+  mpText.textContent = player.mp + '/' + player.maxMp;
+  goldDisplay.textContent = 'Gold: ' + player.gold.toLocaleString();
+  zoneDisplay.textContent = getZone(player.x);
+  const w = player.equippedWeapon;
+  if (!w) { equipDisplay.textContent = 'No weapon equipped'; }
+  else {
+    let bonusAtk = 0;
+    for (const u of w.upgrades) if (u.success && u.stat === 'atk') bonusAtk += u.amount;
+    const slots = '■'.repeat(w.usedSlots) + '□'.repeat(w.totalSlots - w.usedSlots);
+    equipDisplay.textContent = (w.broken ? '[BROKEN] ' : '') + w.name + '  ATK:' + (w.baseAtk + bonusAtk) + '  [' + slots + ']';
+  }
+}
+
+// ── Game loop ─────────────────────────────────────────────────────────────────
+function gameLoop() {
+  updatePlayer();
+  updateMonsters();
+  updateBoss();
+  updateDrops();
+  updateCamera();
+  updateScrollResult();
+  updateFloaters();
+  updateParticles();
+
+  // Inventory toggle
+  if (keysJustPressed['KeyI']) inventory.open = !inventory.open;
+
+  // Clear just-pressed
+  for (const k in keysJustPressed) delete keysJustPressed[k];
+
+  render();
+  updateHUD();
+  requestAnimationFrame(gameLoop);
+}
+
+// Initial equip hint
+setTimeout(() => spawnFloatText('Press I for Inventory!', 300, 200, '#ffff44', 120), 2000);
+
+gameLoop();
+</script>
+</body>
+</html>
